@@ -1,0 +1,83 @@
+# ===========================================================================
+# PQC IoT Security Gateway — Docker Compose
+# ===========================================================================
+# Topology:
+#   lan-trusted:     IoT Node  ←→  Mosquitto  ←→  Gateway
+#   wan-untrusted:               Mosquitto  ←→  Gateway  ←→  Cloud Server
+#
+# The Gateway bridges both networks (security proxy).
+# The IoT Node CANNOT reach the Cloud Server directly.
+# ===========================================================================
+
+services:
+
+  # ---- MQTT Broker (bridges both zones) ----
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mqtt-broker
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf
+    networks:
+      - lan-trusted
+      - wan-untrusted
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -t '$$SYS/#' -C 1 -W 3 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+
+  # ---- Cloud Server (untrusted zone only) ----
+  cloud-server:
+    build: .
+    container_name: cloud-server
+    command: ["python3", "-u", "cloud_server.py"]
+    environment:
+      - MQTT_BROKER_HOST=mosquitto
+    networks:
+      - wan-untrusted
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    restart: on-failure
+
+  # ---- PQC Gateway (bridges both zones) ----
+  gateway:
+    build: .
+    container_name: pqc-gateway
+    command: ["python3", "-u", "gateway.py"]
+    environment:
+      - MQTT_BROKER_HOST=mosquitto
+    networks:
+      - lan-trusted
+      - wan-untrusted
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      cloud-server:
+        condition: service_started
+    restart: on-failure
+
+  # ---- IoT Sensor Node (trusted zone only) ----
+  iot-node:
+    build: .
+    container_name: iot-sensor-node
+    command: ["python3", "-u", "iot_node.py"]
+    environment:
+      - MQTT_BROKER_HOST=mosquitto
+    networks:
+      - lan-trusted
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      gateway:
+        condition: service_started
+
+# ---- Network Isolation ----
+networks:
+  lan-trusted:
+    driver: bridge
+    name: pqc-lan-trusted
+  wan-untrusted:
+    driver: bridge
+    name: pqc-wan-untrusted
